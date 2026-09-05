@@ -2,7 +2,7 @@
 
 const config = require('./config');
 const db = require('./db');
-const { translateText } = require('./translate');
+const { processText } = require('./translate');
 
 // In-memory FIFO of job ids waiting to be processed. The authoritative record
 // of every job lives in SQLite; this queue only drives scheduling.
@@ -64,10 +64,9 @@ async function process(id) {
   if (!job) return;
   db.markProcessing(id);
   try {
-    const result = await translateText(
+    const result = await processText(
       job.source_text,
-      job.source_lang,
-      job.target_lang,
+      { mode: job.mode, sourceLang: job.source_lang, targetLang: job.target_lang },
       { onRateLimit, onAttempt: () => db.bumpAttempts(id) }
     );
     db.markDone(id, result);

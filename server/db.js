@@ -34,12 +34,21 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_translations_status ON translations(status);
 `);
 
+// Migration: `mode` column (translate | proofread | polish | declaudify).
+// Older databases predate it; existing rows are translate jobs.
+{
+  const cols = db.prepare('PRAGMA table_info(translations)').all().map((c) => c.name);
+  if (!cols.includes('mode')) {
+    db.exec(`ALTER TABLE translations ADD COLUMN mode TEXT NOT NULL DEFAULT 'translate'`);
+  }
+}
+
 const stmts = {
   insert: db.prepare(`
     INSERT INTO translations
-      (id, source_text, source_lang, target_lang, status, chunks, created_at, updated_at)
+      (id, mode, source_text, source_lang, target_lang, status, chunks, created_at, updated_at)
     VALUES
-      (@id, @source_text, @source_lang, @target_lang, 'queued', @chunks, @now, @now)
+      (@id, @mode, @source_text, @source_lang, @target_lang, 'queued', @chunks, @now, @now)
   `),
   setProcessing: db.prepare(`
     UPDATE translations
@@ -73,8 +82,11 @@ const stmts = {
   countByStatus: db.prepare(`
     SELECT status, COUNT(*) AS n FROM translations GROUP BY status
   `),
+  countByMode: db.prepare(`
+    SELECT mode, COUNT(*) AS n FROM translations GROUP BY mode
+  `),
   recent: db.prepare(`
-    SELECT id, source_lang, target_lang, status, attempts, chunks, created_at, updated_at
+    SELECT id, mode, source_lang, target_lang, status, attempts, chunks, created_at, updated_at
     FROM translations ORDER BY created_at DESC LIMIT @limit
   `),
 };
@@ -87,9 +99,10 @@ module.exports = {
   db,
   nowIso,
 
-  insertJob({ id, sourceText, sourceLang, targetLang, chunks }) {
+  insertJob({ id, mode = 'translate', sourceText, sourceLang, targetLang, chunks }) {
     stmts.insert.run({
       id,
+      mode,
       source_text: sourceText,
       source_lang: sourceLang,
       target_lang: targetLang,
@@ -131,6 +144,12 @@ module.exports = {
     const rows = stmts.countByStatus.all();
     const out = { queued: 0, processing: 0, done: 0, error: 0 };
     for (const r of rows) out[r.status] = r.n;
+    return out;
+  },
+
+  statsByMode() {
+    const out = {};
+    for (const r of stmts.countByMode.all()) out[r.mode] = r.n;
     return out;
   },
 

@@ -1,6 +1,7 @@
 'use strict';
 
 const config = require('./config');
+const { getMode, DEFAULT_MODE } = require('./modes');
 
 const LANGUAGE_NAMES = {
   auto: 'the detected language',
@@ -90,16 +91,29 @@ function chunkText(text, budget) {
   return chunks.filter((c) => c.length > 0);
 }
 
-function buildMessages(text, sourceLang, targetLang) {
+// A job = { mode, sourceLang, targetLang }. `mode` picks the system prompt;
+// the language names are passed to it as plain English phrases.
+function normalizeJob(job) {
+  const mode = job && job.mode ? job.mode : DEFAULT_MODE;
+  const sourceLang = (job && job.sourceLang) || 'auto';
+  const targetLang = (job && job.targetLang) || '';
+  return { mode, sourceLang, targetLang };
+}
+
+function buildMessages(text, jobLike) {
+  const { mode, sourceLang, targetLang } = normalizeJob(jobLike);
+  const def = getMode(mode);
+
   const source =
     sourceLang === 'auto' ? 'the detected source language' : languageName(sourceLang);
-  const target = languageName(targetLang);
+  const target = targetLang && targetLang !== 'auto' ? languageName(targetLang) : '';
+  // Language the result must be written in. Rewriting modes default to the
+  // input language unless a target is given explicitly.
+  const output =
+    target ||
+    (sourceLang !== 'auto' ? languageName(sourceLang) : 'the same language as the input');
 
-  const system =
-    'You are a professional translation engine. Translate the user message ' +
-    `from ${source} into ${target}. Output ONLY the translated text with no ` +
-    'explanations, notes, quotes, or the original text. Preserve meaning, ' +
-    'tone, formatting and line breaks.';
+  const system = def.system({ source, target, output });
 
   return [
     { role: 'system', content: system },
@@ -108,7 +122,7 @@ function buildMessages(text, sourceLang, targetLang) {
 }
 
 // One upstream chat/completions call for a single chunk (no retries here).
-async function callUpstreamOnce(text, sourceLang, targetLang, signal) {
+async function callUpstreamOnce(text, job, signal) {
   const url = `${config.apiBaseUrl}/v1/chat/completions`;
   const headers = { 'Content-Type': 'application/json' };
   if (config.apiKey) headers['Authorization'] = `Bearer ${config.apiKey}`;
@@ -121,8 +135,8 @@ async function callUpstreamOnce(text, sourceLang, targetLang, signal) {
       signal,
       body: JSON.stringify({
         model: config.model,
-        messages: buildMessages(text, sourceLang, targetLang),
-        temperature: 0,
+        messages: buildMessages(text, job),
+        temperature: getMode(job.mode).temperature,
         stream: false,
       }),
     });
@@ -161,7 +175,7 @@ async function callUpstreamOnce(text, sourceLang, targetLang, signal) {
 
 // Translate one chunk with timeout + retry/backoff. `onRateLimit` is called
 // when a 429 is seen so the pool can adapt its concurrency.
-async function translateChunk(text, sourceLang, targetLang, { onRateLimit, onAttempt } = {}) {
+async function translateChunk(text, job, { onRateLimit, onAttempt } = {}) {
   let attempt = 0;
   // total tries = maxRetries + 1
   for (;;) {
@@ -169,7 +183,7 @@ async function translateChunk(text, sourceLang, targetLang, { onRateLimit, onAtt
     const timer = setTimeout(() => controller.abort(), config.requestTimeout);
     try {
       if (typeof onAttempt === 'function') onAttempt();
-      return await callUpstreamOnce(text, sourceLang, targetLang, controller.signal);
+      return await callUpstreamOnce(text, job, controller.signal);
     } catch (err) {
       const isRateLimit = err instanceof UpstreamError && err.status === 429;
       if (isRateLimit && typeof onRateLimit === 'function') onRateLimit();
@@ -197,9 +211,10 @@ function pseudoRandom() {
   return (_seed % 1000) / 1000;
 }
 
-// Translate a full request, chunk by chunk (sequential to respect upstream
-// concurrency limits), and re-join.
-async function translateText(sourceText, sourceLang, targetLang, opts = {}) {
+// Process a full request (any mode), chunk by chunk (sequential to respect
+// upstream concurrency limits), and re-join.
+async function processText(sourceText, jobLike, opts = {}) {
+  const job = normalizeJob(jobLike);
   const budget = config.chunkCharBudget;
   const chunks = chunkText(sourceText, budget);
   const out = [];
@@ -209,13 +224,20 @@ async function translateText(sourceText, sourceLang, targetLang, opts = {}) {
       out.push(chunk);
       continue;
     }
-    out.push(await translateChunk(chunk, sourceLang, targetLang, opts));
+    out.push(await translateChunk(chunk, job, opts));
   }
   return out.join('');
 }
 
+// Backwards-compatible alias (translate mode).
+function translateText(sourceText, sourceLang, targetLang, opts = {}) {
+  return processText(sourceText, { mode: 'translate', sourceLang, targetLang }, opts);
+}
+
 module.exports = {
+  processText,
   translateText,
+  buildMessages,
   chunkText,
   languageName,
   UpstreamError,

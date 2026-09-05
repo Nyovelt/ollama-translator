@@ -3,7 +3,8 @@ import type { Metadata } from "next";
 
 export const metadata: Metadata = {
   title: "Ollama Translate",
-  description: "A web translator backed by a server-side LLM API",
+  description:
+    "Translate, proofread, polish and de-Claude text with a server-side LLM API",
 };
 
 export default function RootLayout({

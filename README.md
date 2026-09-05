@@ -1,18 +1,23 @@
 # Ollama Translate
 
-A Google-Translate-style web app backed by a **server-side** LLM translation API.
-The backend (Node + Express) statically serves the built UI, reads the upstream
-LLM configuration **only from environment variables**, persists every request in
-**SQLite**, and forwards jobs to the upstream through a **rate-limited worker
-queue** with configurable concurrency, retries and backoff.
+A Google-Translate-style web app backed by a **server-side** LLM API, with four
+modes: **translate**, **proofread**, **polish** and **de-Claude** (rewrite
+AI-sounding prose as plain language). The backend (Node + Express) statically
+serves the built UI, reads the upstream LLM configuration **only from environment
+variables**, persists every request in **SQLite**, and forwards jobs to the
+upstream through a **rate-limited worker queue** with configurable concurrency,
+retries and backoff.
 
 Delivered as a **single Docker container** — one `docker build`, one `docker run`.
 
 ## Features
 
 - 🌐 Clean translator UI (source/target language, `auto` detect, copy, text-to-speech)
+- ✍️ **Proofread** (spelling/grammar/punctuation only), **Polish** (fluency and word choice)
+  and **De-Claude** (strip AI-sounding phrasing) modes, with an inline word-level diff of
+  what changed
 - 🔒 Upstream API URL/key/model configured **server-side via env vars** (no secrets in the browser)
-- 🗃️ Every request persisted in SQLite with full status flow (`queued → processing → done/error`)
+- 🗃️ Every request persisted in SQLite with its mode and full status flow (`queued → processing → done/error`)
 - 🚦 Backend queue + worker pool: configurable concurrency (never exceeds the upstream `parallel` limit) and bounded backlog
 - 🧩 Long text is automatically **chunked** to fit the upstream context window and re-joined
 - ♻️ Timeouts, retries with exponential backoff, and adaptive concurrency down-scaling on HTTP 429
@@ -91,8 +96,37 @@ curl -s http://localhost:3000/api/translate \
 # → {"id":"...","translatedText":"Hello, world"}
 ```
 
-Body: `{ text, sourceLang, targetLang }` where `sourceLang` may be `auto`.
+Body: `{ text, sourceLang, targetLang, mode? }` where `sourceLang` may be `auto` and
+`mode` defaults to `translate`. The response carries the text as both
+`translatedText` (legacy name) and `result`.
 Errors: `400` invalid input, `429` queue full, `502` upstream failure, `504` timeout.
+
+### Modes: `proofread`, `polish`, `declaudify`
+
+Same pipeline, different instruction. Either pass `"mode"` to `/api/translate` or use
+the alias routes `POST /api/proofread`, `POST /api/polish`, `POST /api/declaudify`
+(each also has an `/async` variant). `targetLang` is optional for these: the text
+stays in its own language (`sourceLang`, or the detected language when `auto`)
+unless you pass a `targetLang` explicitly.
+
+| Mode | What it does | Temperature |
+|---|---|---|
+| `proofread` | Smallest fix for spelling, grammar, punctuation, agreement. No rewording. | 0 |
+| `polish` | Fluent, idiomatic, clearer; keeps meaning, register and length. | 0.3 |
+| `declaudify` | Removes stock AI vocabulary, reflexive "not just X but Y" framing, hedging, sycophancy, em-dash/bullet overuse; keeps every fact. | 0.4 |
+
+```bash
+curl -s http://localhost:3000/api/proofread \
+  -H 'Content-Type: application/json' \
+  -d '{"text":"Their going to the libary tomorow, weather it rains or not."}'
+# → {"id":"...","mode":"proofread","translatedText":"They're going to the library tomorrow, whether it rains or not.","result":"..."}
+
+curl -s http://localhost:3000/api/declaudify \
+  -H 'Content-Type: application/json' \
+  -d '{"text":"It'\''s worth noting that this isn'\''t just a tool — it'\''s a paradigm shift that will truly elevate your workflow."}'
+```
+
+`GET /api/modes` lists the modes with their descriptions.
 
 ### `POST /api/translate/async` — non-blocking
 
@@ -110,6 +144,8 @@ Returns `202 {"id","status":"queued"}` immediately.
 ### `GET /api/stats` — config summary (key redacted), queue state, recent jobs
 
 ### `GET /api/languages` — supported language codes
+
+### `GET /api/modes` — available modes (`translate`, `proofread`, `polish`, `declaudify`)
 
 ## Local development
 
